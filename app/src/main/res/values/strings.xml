@@ -1,0 +1,7 @@
+<resources>
+    <string name="start_date">Start: %1$s</string>
+    <string name="end_date">End: %1$s</string>
+    <string name="invalid_amount">Enter a positive amount with up to two decimal places.</string>
+    <string name="dark_theme">Dark theme</string>
+    <string name="preview">%1$s → %2$s</string>
+</resources>

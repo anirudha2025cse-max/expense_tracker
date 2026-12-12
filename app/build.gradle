@@ -1,0 +1,16 @@
+plugins { id 'com.android.application' version '8.7.3' }
+android {
+    namespace 'in.chittesh.expenses'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'in.chittesh.expenses'
+        minSdk 26
+        targetSdk 35
+        versionCode 4
+        versionName '1.2.1'
+        testInstrumentationRunner 'in.chittesh.expenses.ThemeSwitchInstrumentation'
+    }
+}
+dependencies { testImplementation 'junit:junit:4.13.2' }
+
+
