@@ -1,0 +1,74 @@
+name: Android build and verification
+on:
+  workflow_dispatch:
+  push:
+    paths: ['app/**', '.github/workflows/android.yml']
+  pull_request:
+    paths: ['app/**', '.github/workflows/android.yml']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Use runner JDK 17 and Android SDK
+        run: |
+          $env:JAVA_HOME = $env:JAVA_HOME_17_X64
+          if (!(Test-Path "$env:JAVA_HOME/bin/javac.exe")) { throw 'Runner JDK 17 unavailable' }
+          $sdk = $env:ANDROID_HOME
+          if (!$sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          if (!$sdk -or !(Test-Path -LiteralPath $sdk -PathType Container)) { throw 'Android SDK root unavailable' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value @("JAVA_HOME=$env:JAVA_HOME", "ANDROID_HOME=$sdk")
+          $packages = @{
+            'platforms;android-35' = 'platforms/android-35/android.jar'
+            'build-tools;34.0.0' = 'build-tools/34.0.0/aapt.exe'
+            'platform-tools' = 'platform-tools/adb.exe'
+          }
+          $missing = @($packages.Keys | Where-Object { !(Test-Path "$sdk/$($packages[$_])" -PathType Leaf) })
+          if ($missing.Count) {
+            $manager = "$sdk/cmdline-tools/latest/bin/sdkmanager.bat"
+            if (!(Test-Path -LiteralPath $manager -PathType Leaf)) {
+              $manager = Get-ChildItem -Path "$sdk/cmdline-tools/*/bin/sdkmanager.bat" -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Directory.Parent.Name -match '^\d+(\.\d+)*$' } |
+                Sort-Object { [version]($_.Directory.Parent.Name + '.0') } -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+            }
+            if (!$manager) { throw "Missing $missing and no sdkmanager.bat under $sdk/cmdline-tools" }
+            $list = Join-Path $env:RUNNER_TEMP 'android-packages.txt'
+            Set-Content -LiteralPath $list -Value $missing -Encoding ascii
+            & $manager "--sdk_root=$sdk" "--package_file=$list"
+            if ($LASTEXITCODE) { throw "Android SDK installation failed ($LASTEXITCODE)" }
+          }
+          foreach ($file in $packages.Values) {
+            if (!(Test-Path "$sdk/$file" -PathType Leaf)) { throw "Missing SDK file $file" }
+          }
+      - name: Verify Gradle 8.9
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl.exe --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://downloads.gradle.org/distributions/gradle-8.9-bin.zip -o gradle.zip
+          if ($LASTEXITCODE) { throw "Download failed" }
+          if ((Get-FileHash gradle.zip).Hash -ne 'd725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab') { throw "Checksum failed" }
+          Expand-Archive gradle.zip -DestinationPath .
+      - name: Test, lint and build both variants
+        run: |
+          & "$env:RUNNER_TEMP/gradle-8.9/bin/gradle.bat" -p app --no-daemon --no-scan --dependency-verification strict testDebugUnitTest testReleaseUnitTest lintDebug lintRelease assembleDebug assembleRelease assembleDebugAndroidTest
+          if ($LASTEXITCODE) { throw 'Gradle failed' }
+      - name: Check alignment, debug signature and unsigned release metadata
+        run: |
+          $tools = "$env:ANDROID_HOME/build-tools/34.0.0"
+          $debugApk = 'app/build/outputs/apk/debug/ExpenseTracker3-debug.apk'
+          $releaseApk = 'app/build/outputs/apk/release/ExpenseTracker3-release-unsigned.apk'
+          foreach ($apk in @($debugApk, $releaseApk)) {
+            & "$tools/zipalign.exe" -c 4 $apk
+            if ($LASTEXITCODE) { throw 'Alignment check failed' }
+          }
+          & "$tools/apksigner.bat" verify --verbose $debugApk
+          if ($LASTEXITCODE) { throw 'Debug signature check failed' }
+          $info = & "$tools/aapt.exe" dump badging $releaseApk
+          if ($LASTEXITCODE -or !($info -match "^package: name='in\.chittesh\.expenses'") -or ($info -match 'application-debuggable')) {
+            throw 'Unexpected release metadata'
+          }
